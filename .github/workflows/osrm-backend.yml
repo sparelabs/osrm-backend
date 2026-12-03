@@ -240,6 +240,38 @@ jobs:
       run: |
         python3 -m pip install conan==1.61.0
 
+        if [[ "${RUNNER_OS}" == "macOS" ]]; then
+          # CMakeLists.txt sets policy CMP0048 to OLD, which CMake >= 4 refuses.
+          # The Python on PATH comes first, so this cmake shadows the runner's.
+          python3 -m pip install 'cmake>=3.27,<4'
+          cmake --version
+
+          # conan 1.x does not know the Apple clang of current runners. Add the
+          # newer versions to the known settings (the compiler is switched to
+          # the Command Line Tools one in a later step, so do not rely on the
+          # version seen here); dependencies without a prebuilt package for
+          # the compiler are built from source.
+          conan config init
+          clang --version | head -n 1
+          python3 - <<'PYTHON'
+        import os
+
+        import yaml
+
+        path = os.path.expanduser("~/.conan/settings.yml")
+        with open(path) as stream:
+            settings = yaml.safe_load(stream)
+        versions = settings["compiler"]["apple-clang"]["version"]
+        for major in range(16, 21):
+            for version in (str(major), str(major) + ".0"):
+                if version not in versions:
+                    versions.append(version)
+        with open(path, "w") as stream:
+            yaml.safe_dump(settings, stream, default_flow_style=False)
+        print("apple-clang versions known to conan:", versions)
+        PYTHON
+        fi
+
         # ccache
         if [[ "${RUNNER_OS}" == "Linux" ]]; then
           sudo apt-get update -y && sudo apt-get install ccache
