@@ -2,6 +2,31 @@
 
 This guide will help you reproduce the macOS builds for OSRM backend using a macOS virtual machine setup.
 
+## Building for another Node.js version (Node 24)
+
+The steps below were written for Node 22. The binding is built for whichever
+`node` is first on `PATH`, and the tarball name carries that Node ABI
+(`node-v127` for Node 22, `node-v137` for Node 24). To build for Node 24:
+
+- Install and link `node@24` instead of `node@22` in step 1, and check out the
+  tag being released (for example `v5.27.1-spare.1`) in step 2.
+- Against Node.js 23 or newer, `src/nodejs/CMakeLists.txt` compiles the binding
+  as C++20, because the V8 headers require it. The macOS Ventura image with
+  Apple clang 14 used so far has not been tried with Node 24. If the V8 headers
+  do not compile there, use an image with Xcode 15 or newer (for example
+  `ghcr.io/cirruslabs/macos-sonoma-xcode:latest`) and add
+  `-D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION` to `CXXFLAGS` in step 4
+  (Boost 1.79 needs it with the newer libc++).
+- Build each Node version in a clean `build-osrm` directory and a clean
+  `lib/binding`, then run step 11 once per version.
+- After step 11 the tarball is in
+  `build/stage/sparelabs/osrm-backend/releases/download/v<version>/`. Attach it
+  to the release with
+  `gh release upload v<version> <tarball> --repo sparelabs/osrm-backend`.
+
+The CI workflow also has experimental `node-*-conan-macos-arm64-release` jobs
+that try the same build on a hosted Apple Silicon runner.
+
 ## Prerequisites
 
 - Tart virtualization tool installed
