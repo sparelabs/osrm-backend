@@ -12,6 +12,16 @@ on:
     branches:
       - master
       - 5.27.1
+  # Manual run on any branch or tag. It builds, tests and keeps the tarballs as
+  # workflow artifacts. It attaches them to a GitHub release only when `publish`
+  # is ticked AND the run was started on the tag v<package.json version>.
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Attach the tarballs to the release of this tag (only on the tag v<package.json version>)"
+        type: boolean
+        required: false
+        default: false
 
 env:
   CCACHE_TEMPDIR: /tmp/.ccache-temp
@@ -20,6 +30,9 @@ env:
   CCACHE_VERSION: 3.3.1
   CMAKE_VERSION: 3.21.2
   ENABLE_NODE_BINDINGS: "ON"
+  # CMakeLists.txt asks for CMake 3.2 semantics, which CMake >= 4 rejects unless
+  # this is set. CMake 3.x ignores it.
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
   format-taginfo-docs:
@@ -64,14 +77,98 @@ jobs:
           #   ENABLE_CONAN: ON
           #   ENABLE_APPLE_SILICON: ON
 
+          # `publish_node_package` marks the one job per (Node ABI, platform)
+          # whose tarball is attached to the release. The other jobs still
+          # build, test and upload a workflow artifact.
+          #
+          # Linux jobs stay on ubuntu-22.04 (glibc 2.35): a binary built on a
+          # newer image does not load in images based on Ubuntu 22.04.
+
           - name: node-22-conan-linux-release
             build_node_package: true
+            publish_node_package: true
             continue-on-error: true
             node: 22
             runs-on: ubuntu-22.04
             BUILD_TYPE: Release
             CCOMPILER: clang-14
             CXXCOMPILER: clang++-14
+            ENABLE_CONAN: ON
+            NODE_PACKAGE_TESTS_ONLY: ON
+
+          # Node 24 (ABI 137), same toolchain as the Node 22 job.
+          - name: node-24-conan-linux-release
+            build_node_package: true
+            publish_node_package: true
+            continue-on-error: true
+            node: 24
+            runs-on: ubuntu-22.04
+            BUILD_TYPE: Release
+            CCOMPILER: clang-14
+            CXXCOMPILER: clang++-14
+            ENABLE_CONAN: ON
+            NODE_PACKAGE_TESTS_ONLY: ON
+
+          # Toolchain candidates for Node 24. The V8 13.6 headers need C++20 and
+          # include <ranges>, which clang-14 may not get through with libstdc++.
+          # These two jobs show in the same run whether a newer compiler does.
+          # They never publish: to publish from one of them, move
+          # `publish_node_package: true` to it from the clang-14 job above.
+          - name: node-24-conan-linux-release-clang-15
+            build_node_package: true
+            publish_node_package: false
+            continue-on-error: true
+            node: 24
+            runs-on: ubuntu-22.04
+            BUILD_TYPE: Release
+            CCOMPILER: clang-15
+            CXXCOMPILER: clang++-15
+            ENABLE_CONAN: ON
+            NODE_PACKAGE_TESTS_ONLY: ON
+
+          - name: node-24-conan-linux-release-gcc-12
+            build_node_package: true
+            publish_node_package: false
+            continue-on-error: true
+            node: 24
+            runs-on: ubuntu-22.04
+            BUILD_TYPE: Release
+            CCOMPILER: gcc-12
+            CXXCOMPILER: g++-12
+            ENABLE_CONAN: ON
+            NODE_PACKAGE_TESTS_ONLY: ON
+
+          # EXPERIMENTAL: native Apple Silicon builds on a hosted arm64 runner.
+          # The darwin-arm64 tarballs were built by hand so far (see
+          # local-macos-build-instructions.md); these jobs have never run. If
+          # they fail, build by hand and upload the tarball to the release.
+          - name: node-22-conan-macos-arm64-release
+            build_node_package: true
+            publish_node_package: true
+            continue-on-error: true
+            node: 22
+            runs-on: macos-14
+            BUILD_TOOLS: ON
+            BUILD_TYPE: Release
+            CCOMPILER: clang
+            CXXCOMPILER: clang++
+            CXXFLAGS: -Wno-unused-but-set-variable -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
+            ENABLE_ASSERTIONS: ON
+            ENABLE_CONAN: ON
+            NODE_PACKAGE_TESTS_ONLY: ON
+
+          - name: node-24-conan-macos-arm64-release
+            build_node_package: true
+            publish_node_package: true
+            continue-on-error: true
+            node: 24
+            runs-on: macos-14
+            BUILD_TOOLS: ON
+            BUILD_TYPE: Release
+            CCOMPILER: clang
+            CXXCOMPILER: clang++
+            CXXFLAGS: -Wno-unused-but-set-variable -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
+            ENABLE_ASSERTIONS: ON
             ENABLE_CONAN: ON
             NODE_PACKAGE_TESTS_ONLY: ON
 
@@ -97,6 +194,7 @@ jobs:
       TARGET_ARCH: ${{ matrix.TARGET_ARCH }}
       OSRM_CONNECTION_RETRIES: ${{ matrix.OSRM_CONNECTION_RETRIES }}
       OSRM_CONNECTION_EXP_BACKOFF_COEF: ${{ matrix.OSRM_CONNECTION_EXP_BACKOFF_COEF }}
+      PUBLISH_INPUT: ${{ inputs.publish }}
     steps:
     - uses: actions/checkout@v4
 
@@ -141,7 +239,18 @@ jobs:
     - name: Prepare environment
       run: |
         PACKAGE_JSON_VERSION=$(node -e "console.log(require('./package.json').version)")
-        echo PUBLISH=$([[ "${GITHUB_REF:-}" == "refs/tags/v${PACKAGE_JSON_VERSION}" ]] && echo "On" || echo "Off") >> $GITHUB_ENV
+        # Publish only from the tag v<package.json version>: always when that
+        # tag is pushed (as before), and on a manual run only when asked to.
+        PUBLISH=Off
+        if [[ "${GITHUB_REF:-}" == "refs/tags/v${PACKAGE_JSON_VERSION}" ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            PUBLISH=On
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${PUBLISH_INPUT}" == "true" ]]; then
+            PUBLISH=On
+          fi
+        fi
+        echo "PUBLISH=${PUBLISH}" >> $GITHUB_ENV
+        echo "Event ${GITHUB_EVENT_NAME} on ${GITHUB_REF:-}, package version ${PACKAGE_JSON_VERSION}: PUBLISH=${PUBLISH}"
         echo "OSRM_INSTALL_DIR=${GITHUB_WORKSPACE}/install-osrm" >> $GITHUB_ENV
         echo "OSRM_BUILD_DIR=${GITHUB_WORKSPACE}/build-osrm" >> $GITHUB_ENV
         if [[ "$ENABLE_SANITIZER" == 'ON' ]]; then
@@ -179,6 +288,14 @@ jobs:
           fi
         fi
 
+        if [[ "${CCOMPILER}" == "clang-15" ]]; then
+          sudo apt-get update -y && sudo apt-get install -y clang-15
+        fi
+        # The Linux dev packages block below installs gcc only for non-Conan builds
+        if [[ "${CCOMPILER}" == gcc-* && "${ENABLE_CONAN}" == "ON" ]]; then
+          sudo apt-get update -y && sudo apt-get install -y "${CCOMPILER}" "${CXXCOMPILER}"
+        fi
+
         # Linux dev packages
         if [ "${TARGET_ARCH}" != "i686" ] && [ "${ENABLE_CONAN}" != "ON" ]; then
           sudo apt-get update -y
@@ -201,10 +318,14 @@ jobs:
         elif [[ "${RUNNER_OS}" == "macOS" ]]; then
           TBB_URL="https://github.com/oneapi-src/oneTBB/releases/download/v${TBB_VERSION}/oneapi-tbb-${TBB_VERSION}-mac.tgz"
         fi
-        wget --tries 5 ${TBB_URL} -O onetbb.tgz
-        tar zxvf onetbb.tgz
-        sudo cp -a oneapi-tbb-${TBB_VERSION}/lib/. /usr/local/lib/
-        sudo cp -a oneapi-tbb-${TBB_VERSION}/include/. /usr/local/include/
+        # Conan provides TBB; on macOS the prebuilt archive is not needed and
+        # must not shadow it (see local-macos-build-instructions.md).
+        if [[ "${RUNNER_OS}" == "Linux" || "${ENABLE_CONAN}" != "ON" ]]; then
+          wget --tries 5 ${TBB_URL} -O onetbb.tgz
+          tar zxvf onetbb.tgz
+          sudo cp -a oneapi-tbb-${TBB_VERSION}/lib/. /usr/local/lib/
+          sudo cp -a oneapi-tbb-${TBB_VERSION}/include/. /usr/local/include/
+        fi
 
     - name: Prepare build
       run: |
@@ -338,8 +459,45 @@ jobs:
     - name: Build Node package
       if: ${{ matrix.build_node_package }}
       run: ./scripts/ci/node_package.sh
+    - name: Check and describe Node package
+      if: ${{ matrix.build_node_package }}
+      run: |
+        # Run logs expire after 90 days; the summary and the artifact keep the
+        # facts needed to tell later how a tarball was built.
+        NODE_ABI="node-v$(node -p process.versions.modules)"
+        TARBALL=$(find build/stage -name '*.tar.gz')
+        if [[ $(echo "${TARBALL}" | wc -l) -ne 1 || "${TARBALL}" != *"-${NODE_ABI}-"* ]]; then
+          >&2 echo "Expected exactly one tarball for ${NODE_ABI}, found: ${TARBALL}"
+          exit 1
+        fi
+        # The binding must load in the Node.js it was built for.
+        node -e "const osrm = require('./lib/index.js'); console.log('node_osrm loads, OSRM', osrm.version)"
+        {
+          echo "### ${{ matrix.name }}"
+          echo '```'
+          echo "tarball:  $(basename "${TARBALL}")"
+          echo "sha256:   $(shasum -a 256 "${TARBALL}" | cut -d' ' -f1)"
+          echo "commit:   ${GITHUB_SHA}"
+          echo "node:     $(node -v) (${NODE_ABI})"
+          echo "compiler: $(${CXX} --version | head -n 1)"
+          echo "cmake:    $(cmake --version | head -n 1)"
+          echo "conan:    $(conan --version)"
+          echo "runner:   ${ImageOS:-unknown} ${ImageVersion:-}"
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            echo "needs:    $(objdump -T lib/binding/node_osrm.node | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1), $(objdump -T lib/binding/node_osrm.node | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -n 1)"
+          fi
+          echo '```'
+        } | tee -a "${GITHUB_STEP_SUMMARY}"
+    - name: Upload Node package as workflow artifact
+      if: ${{ matrix.build_node_package }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: node-package-${{ matrix.name }}
+        path: build/stage/**/*.tar.gz
+        if-no-files-found: error
+        retention-days: 30
     - name: Publish Node package
-      if: ${{ matrix.build_node_package && env.PUBLISH == 'On' }}
+      if: ${{ matrix.build_node_package && matrix.publish_node_package && env.PUBLISH == 'On' }}
       uses: ncipollo/release-action@v1
       with:
         allowUpdates: true
