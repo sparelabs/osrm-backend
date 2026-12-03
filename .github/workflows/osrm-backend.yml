@@ -22,6 +22,11 @@ on:
         type: boolean
         required: false
         default: false
+      verify_published:
+        description: "Skip the build; only check that the prebuilt bindings of v<package.json version> download and load"
+        type: boolean
+        required: false
+        default: false
 
 env:
   CCACHE_TEMPDIR: /tmp/.ccache-temp
@@ -36,6 +41,8 @@ env:
 
 jobs:
   format-taginfo-docs:
+    # Every build job needs this one, so skipping it skips the build.
+    if: ${{ !inputs.verify_published }}
     runs-on: ubuntu-22.04
     steps:
     - uses: actions/checkout@v4
@@ -668,6 +675,52 @@ jobs:
         name: compare-node-bindings
         path: compare/out/
         retention-days: 30
+
+  # Manual check for after a tarball was attached to the release: installs the
+  # package of the release tag the way a consumer does and fails if node-pre-gyp
+  # cannot download a prebuilt binding for this Node.js version, or if the
+  # binding does not load.
+  verify-published-binding:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_published }}
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    name: verify-published-binding-node-${{ matrix.node }}
+    runs-on: ubuntu-22.04
+    steps:
+    - uses: actions/checkout@v4
+    - name: Use Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: ${{ matrix.node }}
+    - name: Install the released package and download its binding
+      run: |
+        set -o pipefail
+        VERSION=$(node -p "require('./package.json').version")
+        NAME=$(node -p "require('./package.json').name")
+        TARBALL="node_osrm-v${VERSION}-node-v$(node -p process.versions.modules)-linux-x64-Release.tar.gz"
+        CONSUMER="${RUNNER_TEMP}/consumer"
+        mkdir -p "${CONSUMER}" && cd "${CONSUMER}"
+        npm init -y > /dev/null
+        npm install --ignore-scripts "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/refs/tags/v${VERSION}"
+        # The download half of the package's install script, without the
+        # fallback to a build from source.
+        (cd "node_modules/${NAME}" && "${CONSUMER}/node_modules/.bin/node-pre-gyp" install --fallback-to-build=false)
+        node -e "const OSRM = require('${NAME}'); console.log('node_osrm loads under', process.version, 'OSRM', OSRM.version)"
+        # What was installed is what the release serves under the expected name.
+        curl --fail --silent --show-error --location --retry 5 --output "${RUNNER_TEMP}/${TARBALL}" \
+             "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${TARBALL}"
+        mkdir "${RUNNER_TEMP}/asset" && tar -xzf "${RUNNER_TEMP}/${TARBALL}" -C "${RUNNER_TEMP}/asset"
+        cmp "${RUNNER_TEMP}/asset/binding/node_osrm.node" "node_modules/${NAME}/lib/binding/node_osrm.node"
+        {
+          echo "### verify-published-binding-node-${{ matrix.node }}"
+          echo '```'
+          echo "tarball: ${TARBALL}"
+          echo "sha256:  $(sha256sum "${RUNNER_TEMP}/${TARBALL}" | cut -d' ' -f1)"
+          echo "node:    $(node -v)"
+          echo '```'
+        } | tee -a "${GITHUB_STEP_SUMMARY}"
 
   ci-complete:
     runs-on: ubuntu-22.04
