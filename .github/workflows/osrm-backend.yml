@@ -481,6 +481,194 @@ jobs:
         replacesArtifacts: true
         token: ${{ secrets.GITHUB_TOKEN }}
 
+  # Manual runs only. Checks that the binding built by this run for a new
+  # Node.js ABI answers exactly like the binding already published for this
+  # package version: both read the same data files (prepared with the tools
+  # from the published tarball) and answer the same seeded request set
+  # (scripts/ci/node_binding_requests.js). Also loads the new binding in a
+  # plain container of a newer distribution.
+  compare-node-bindings:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: build-test-publish
+    runs-on: ubuntu-22.04
+    env:
+      BASELINE_NODE: 22
+      CANDIDATE_NODE: 24
+      RUNTIME_IMAGE: ubuntu:24.04
+      WORK: ${{ github.workspace }}/compare
+    steps:
+    - uses: actions/checkout@v4
+    - name: Download the candidate tarball built by this run
+      uses: actions/download-artifact@v4
+      with:
+        name: node-package-node-${{ env.CANDIDATE_NODE }}-conan-linux-release
+        path: compare/candidate-download
+    - name: Use baseline Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: ${{ env.BASELINE_NODE }}
+    - name: Fetch the published baseline tarball and unpack both
+      run: |
+        set -o pipefail
+        VERSION=$(node -p "require('./package.json').version")
+        BASELINE_TARBALL="node_osrm-v${VERSION}-node-v$(node -p process.versions.modules)-linux-x64-Release.tar.gz"
+        mkdir -p "${WORK}/baseline" "${WORK}/candidate" "${WORK}/out"
+        curl --fail --silent --show-error --location --retry 5 \
+             --output "${WORK}/${BASELINE_TARBALL}" \
+             "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${BASELINE_TARBALL}"
+        CANDIDATE_TARBALL=$(find "${WORK}/candidate-download" -name '*.tar.gz')
+        if [[ $(echo "${CANDIDATE_TARBALL}" | wc -l) -ne 1 || "$(basename "${CANDIDATE_TARBALL}")" != node_osrm-v${VERSION}-node-v*-linux-x64-Release.tar.gz ]]; then
+          >&2 echo "Expected exactly one candidate tarball for v${VERSION}, found: ${CANDIDATE_TARBALL}"
+          exit 1
+        fi
+        tar -xzf "${WORK}/${BASELINE_TARBALL}" -C "${WORK}/baseline"
+        tar -xzf "${CANDIDATE_TARBALL}" -C "${WORK}/candidate"
+        ls -l "${WORK}/baseline/binding" "${WORK}/candidate/binding"
+        {
+          echo "### compare-node-bindings"
+          echo '```'
+          echo "baseline (published): ${BASELINE_TARBALL}"
+          echo "  sha256: $(sha256sum "${WORK}/${BASELINE_TARBALL}" | cut -d' ' -f1)"
+          echo "candidate (this run): $(basename "${CANDIDATE_TARBALL}")"
+          echo "  sha256: $(sha256sum "${CANDIDATE_TARBALL}" | cut -d' ' -f1)"
+          echo "commit:   ${GITHUB_SHA}"
+          echo '```'
+        } | tee -a "${GITHUB_STEP_SUMMARY}"
+    - name: Prepare datasets with the published tools
+      run: |
+        # Tools and data come from the published tarball only, so both
+        # bindings read byte-identical files.
+        TOOLS="${WORK}/baseline/binding"
+        export LD_LIBRARY_PATH="${TOOLS}"
+        DATA="${WORK}/data"
+        mkdir -p "${DATA}/ch" "${DATA}/mld"
+        cp test/data/monaco.osm.pbf test/data/monaco.poly "${DATA}/"
+        "${TOOLS}/osrm-extract" "${DATA}/monaco.osm.pbf" -p profiles/car.lua
+        cp "${DATA}"/monaco.osrm.* "${DATA}/ch/"
+        cp "${DATA}"/monaco.osrm.* "${DATA}/mld/"
+        "${TOOLS}/osrm-contract" "${DATA}/ch/monaco.osrm"
+        "${TOOLS}/osrm-partition" "${DATA}/mld/monaco.osrm"
+        "${TOOLS}/osrm-customize" "${DATA}/mld/monaco.osrm"
+        (cd "${DATA}" && find ch mld -type f | sort | xargs sha256sum) | tee "${WORK}/out/data.sha256"
+    - name: Run the request set through the baseline binding
+      run: |
+        set -o pipefail
+        for ALGORITHM in CH MLD; do
+          DIR=$(echo "${ALGORITHM}" | tr '[:upper:]' '[:lower:]')
+          node scripts/ci/node_binding_requests.js run --binding "${WORK}/baseline/binding" \
+               --data "${WORK}/data/${DIR}/monaco.osrm" --poly "${WORK}/data/monaco.poly" \
+               --algorithm "${ALGORITHM}" --output "${WORK}/out/baseline-${DIR}.jsonl" | tee -a "${WORK}/out/baseline.log"
+        done
+    - name: Use candidate Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: ${{ env.CANDIDATE_NODE }}
+    - name: Run the request set through the candidate binding
+      run: |
+        set -o pipefail
+        for ALGORITHM in CH MLD; do
+          DIR=$(echo "${ALGORITHM}" | tr '[:upper:]' '[:lower:]')
+          node scripts/ci/node_binding_requests.js run --binding "${WORK}/candidate/binding" \
+               --data "${WORK}/data/${DIR}/monaco.osrm" --poly "${WORK}/data/monaco.poly" \
+               --algorithm "${ALGORITHM}" --output "${WORK}/out/candidate-${DIR}.jsonl" | tee -a "${WORK}/out/candidate.log"
+        done
+        # The data files must not have been touched in between.
+        (cd "${WORK}/data" && sha256sum --check --quiet "${WORK}/out/data.sha256")
+    - name: Load the candidate binding in ${{ env.RUNTIME_IMAGE }}
+      run: |
+        # A plain container of a newer distribution with the same Node.js
+        # release, nothing else installed: the binding has to load with the
+        # libraries of the image and the ones bundled in the tarball.
+        set -o pipefail
+        NODE_RELEASE=$(node -v)
+        NODE_ARCHIVE="node-${NODE_RELEASE}-linux-x64.tar.xz"
+        curl --fail --silent --show-error --location --retry 5 --output "${WORK}/${NODE_ARCHIVE}" \
+             "https://nodejs.org/dist/${NODE_RELEASE}/${NODE_ARCHIVE}"
+        curl --fail --silent --show-error --location --retry 5 "https://nodejs.org/dist/${NODE_RELEASE}/SHASUMS256.txt" \
+          | grep " ${NODE_ARCHIVE}\$" | (cd "${WORK}" && sha256sum --check -)
+        mkdir -p "${WORK}/node-runtime" "${WORK}/out/runtime"
+        tar -xJf "${WORK}/${NODE_ARCHIVE}" -C "${WORK}/node-runtime" --strip-components=1
+        docker run --rm \
+          -v "${WORK}/node-runtime:/opt/node:ro" \
+          -v "${WORK}/candidate:/candidate:ro" \
+          -v "${WORK}/data:/data:ro" \
+          -v "${GITHUB_WORKSPACE}/scripts/ci:/scripts:ro" \
+          -v "${WORK}/out/runtime:/out" \
+          "${RUNTIME_IMAGE}" bash -euo pipefail -c '
+            export PATH=/opt/node/bin:$PATH
+            if ! node -v > /dev/null 2>&1; then
+              # Say so in the log: the image alone cannot start this Node.js.
+              echo "node does not start in the plain image, installing libatomic1" | tee /out/runtime-note.log
+              ldd /opt/node/bin/node | tee -a /out/runtime-note.log
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends libatomic1
+            fi
+            {
+              grep PRETTY_NAME /etc/os-release
+              ldd --version | head -n 1
+              echo "node $(node -v) (node-v$(node -p process.versions.modules))"
+              echo "ldd node_osrm.node"
+              ldd /candidate/binding/node_osrm.node | tee /out/ldd-binding.log
+              # For information: the bundled libraries on their own.
+              for FILE in /candidate/binding/lib*.so*; do
+                [ -L "$FILE" ] && continue
+                echo "ldd $(basename "$FILE")"
+                ldd "$FILE" || true
+              done
+            } 2>&1 | tee /out/runtime.log
+            # Everything the binding needs, directly or not, has to resolve.
+            if grep -q "not found" /out/ldd-binding.log; then
+              echo "Unresolved shared libraries" >&2
+              exit 1
+            fi
+            node -e "
+              const OSRM = require(\"/candidate/binding/node_osrm.node\").OSRM;
+              const osrm = new OSRM(\"/data/ch/monaco.osrm\");
+              osrm.route({coordinates: [[7.41337, 43.72956], [7.41862, 43.73216]], geometries: \"geojson\", overview: \"full\", continue_straight: true}, (error, result) => {
+                if (error) throw error;
+                const route = result.routes[0];
+                console.log(\"route ok: distance\", route.distance, \"duration\", route.duration, \"geometry points\", route.geometry.coordinates.length);
+              });
+            " 2>&1 | tee -a /out/runtime.log
+            node /scripts/node_binding_requests.js run --binding /candidate/binding \
+                 --data /data/ch/monaco.osrm --poly /data/monaco.poly \
+                 --algorithm CH --output /out/runtime-ch.jsonl
+          '
+        {
+          echo "#### candidate binding in ${RUNTIME_IMAGE}"
+          echo '```'
+          cat "${WORK}/out/runtime/runtime-note.log" 2> /dev/null || true
+          cat "${WORK}/out/runtime/runtime.log"
+          echo '```'
+        } >> "${GITHUB_STEP_SUMMARY}"
+    - name: Compare the answers
+      run: |
+        set -o pipefail
+        STATUS=0
+        {
+          echo "#### request sets"
+          echo '```'
+          cat "${WORK}/out/baseline.log" "${WORK}/out/candidate.log"
+          echo '```'
+          echo "#### comparison"
+          echo '```'
+        } >> "${GITHUB_STEP_SUMMARY}"
+        compare() {
+          node scripts/ci/node_binding_requests.js compare "$1" "$2" | tee -a "${GITHUB_STEP_SUMMARY}" || STATUS=1
+        }
+        compare "${WORK}/out/baseline-ch.jsonl" "${WORK}/out/candidate-ch.jsonl"
+        compare "${WORK}/out/baseline-mld.jsonl" "${WORK}/out/candidate-mld.jsonl"
+        compare "${WORK}/out/baseline-ch.jsonl" "${WORK}/out/runtime/runtime-ch.jsonl"
+        (cd "${WORK}/out" && sha256sum baseline-*.jsonl candidate-*.jsonl runtime/runtime-ch.jsonl) | tee -a "${GITHUB_STEP_SUMMARY}"
+        echo '```' >> "${GITHUB_STEP_SUMMARY}"
+        exit ${STATUS}
+    - name: Upload the answers
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: compare-node-bindings
+        path: compare/out/
+        retention-days: 30
+
   ci-complete:
     runs-on: ubuntu-22.04
     needs: [build-test-publish]
