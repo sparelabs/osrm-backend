@@ -123,7 +123,7 @@ jobs:
             BUILD_TYPE: Release
             CCOMPILER: clang
             CXXCOMPILER: clang++
-            CXXFLAGS: -Wno-unused-but-set-variable -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
+            CXXFLAGS: -Wno-unused-but-set-variable -Wno-enum-constexpr-conversion -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
             ENABLE_ASSERTIONS: ON
             ENABLE_CONAN: ON
             NODE_PACKAGE_TESTS_ONLY: ON
@@ -138,7 +138,7 @@ jobs:
             BUILD_TYPE: Release
             CCOMPILER: clang
             CXXCOMPILER: clang++
-            CXXFLAGS: -Wno-unused-but-set-variable -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
+            CXXFLAGS: -Wno-unused-but-set-variable -Wno-enum-constexpr-conversion -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
             ENABLE_ASSERTIONS: ON
             ENABLE_CONAN: ON
             NODE_PACKAGE_TESTS_ONLY: ON
