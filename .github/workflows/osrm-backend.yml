@@ -109,35 +109,6 @@ jobs:
             ENABLE_CONAN: ON
             NODE_PACKAGE_TESTS_ONLY: ON
 
-          # Toolchain candidates for Node 24. The V8 13.6 headers need C++20 and
-          # include <ranges>, which clang-14 may not get through with libstdc++.
-          # These two jobs show in the same run whether a newer compiler does.
-          # They never publish: to publish from one of them, move
-          # `publish_node_package: true` to it from the clang-14 job above.
-          - name: node-24-conan-linux-release-clang-15
-            build_node_package: true
-            publish_node_package: false
-            continue-on-error: true
-            node: 24
-            runs-on: ubuntu-22.04
-            BUILD_TYPE: Release
-            CCOMPILER: clang-15
-            CXXCOMPILER: clang++-15
-            ENABLE_CONAN: ON
-            NODE_PACKAGE_TESTS_ONLY: ON
-
-          - name: node-24-conan-linux-release-gcc-12
-            build_node_package: true
-            publish_node_package: false
-            continue-on-error: true
-            node: 24
-            runs-on: ubuntu-22.04
-            BUILD_TYPE: Release
-            CCOMPILER: gcc-12
-            CXXCOMPILER: g++-12
-            ENABLE_CONAN: ON
-            NODE_PACKAGE_TESTS_ONLY: ON
-
           # EXPERIMENTAL: native Apple Silicon builds on a hosted arm64 runner.
           # The darwin-arm64 tarballs were built by hand so far (see
           # local-macos-build-instructions.md); these jobs have never run. If
@@ -147,7 +118,7 @@ jobs:
             publish_node_package: true
             continue-on-error: true
             node: 22
-            runs-on: macos-14
+            runs-on: macos-15
             BUILD_TOOLS: ON
             BUILD_TYPE: Release
             CCOMPILER: clang
@@ -162,7 +133,7 @@ jobs:
             publish_node_package: true
             continue-on-error: true
             node: 24
-            runs-on: macos-14
+            runs-on: macos-15
             BUILD_TOOLS: ON
             BUILD_TYPE: Release
             CCOMPILER: clang
