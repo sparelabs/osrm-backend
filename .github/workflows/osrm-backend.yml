@@ -270,6 +270,14 @@ jobs:
             yaml.safe_dump(settings, stream, default_flow_style=False)
         print("apple-clang versions known to conan:", versions)
         PYTHON
+
+          # Boost 1.79 is built from source here and needs these flags with
+          # the current Apple clang and libc++. The CXXFLAGS of the job do not
+          # end up in the Boost build (its user-config.jam has no <cxxflags>),
+          # so hand them to conan through the default profile.
+          conan profile new default --detect || true
+          conan profile update "env.CXXFLAGS=-Wno-enum-constexpr-conversion -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION" default
+          conan profile show default
         fi
 
         # ccache
