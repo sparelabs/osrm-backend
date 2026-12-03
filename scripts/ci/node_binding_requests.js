@@ -7,7 +7,8 @@
 // compared byte by byte.
 //
 //   node_binding_requests.js run --binding <dir with node_osrm.node> \
-//       --data <path/to/name.osrm> --poly <name.poly> --output <file.jsonl> \
+//       --data <path/to/name.osrm> --output <file.jsonl> \
+//       (--poly <name.poly> | --bbox <minLon,minLat,maxLon,maxLat>) \
 //       [--algorithm CH|MLD] [--seed <int>] [--scale <float>]
 //   node_binding_requests.js compare <a.jsonl> <b.jsonl>
 //
@@ -289,9 +290,12 @@ function outcomeOf(response) {
 }
 
 async function run(args) {
-    ['binding', 'data', 'poly', 'output'].forEach(function(name) {
+    ['binding', 'data', 'output'].forEach(function(name) {
         if (!args[name]) throw new Error('Missing --' + name);
     });
+    if (!args.poly && !args.bbox) throw new Error('Missing --poly or --bbox');
+    const box = args.bbox ? args.bbox.split(',').map(Number) : readBoundingBox(args.poly);
+    if (box.length !== 4 || !box.every(Number.isFinite)) throw new Error('Invalid bounding box');
     const algorithm = args.algorithm || 'CH';
     const seed = args.seed === undefined ? DEFAULT_SEED : Number(args.seed);
     const scale = args.scale === undefined ? 1 : Number(args.scale);
@@ -301,7 +305,7 @@ async function run(args) {
     // simplest and most common way to open a dataset.
     const osrm = algorithm === 'CH' ? new OSRM(path.resolve(args.data)) : new OSRM({path: path.resolve(args.data), algorithm: algorithm});
 
-    const requests = buildRequests(readBoundingBox(args.poly), seed, scale);
+    const requests = buildRequests(box, seed, scale);
     const output = fs.openSync(args.output, 'w');
     const summary = {};
     for (const request of requests) {

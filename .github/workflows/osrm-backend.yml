@@ -548,24 +548,26 @@ jobs:
         TOOLS="${WORK}/baseline/binding"
         export LD_LIBRARY_PATH="${TOOLS}"
         DATA="${WORK}/data"
-        mkdir -p "${DATA}/ch" "${DATA}/mld"
-        cp test/data/monaco.osm.pbf test/data/monaco.poly "${DATA}/"
-        "${TOOLS}/osrm-extract" "${DATA}/monaco.osm.pbf" -p profiles/car.lua
-        cp "${DATA}"/monaco.osrm.* "${DATA}/ch/"
-        cp "${DATA}"/monaco.osrm.* "${DATA}/mld/"
-        "${TOOLS}/osrm-contract" "${DATA}/ch/monaco.osrm"
-        "${TOOLS}/osrm-partition" "${DATA}/mld/monaco.osrm"
-        "${TOOLS}/osrm-customize" "${DATA}/mld/monaco.osrm"
-        (cd "${DATA}" && find ch mld -type f | sort | xargs sha256sum) | tee "${WORK}/out/data.sha256"
+        mkdir -p "${DATA}"
+        cp test/data/monaco.poly "${DATA}/"
+        # monaco: the usual test extract. islands: two roads that are not
+        # connected, for requests without a route.
+        for NAME in monaco.osm.pbf islands.osm; do
+          DATASET="${NAME%%.*}"
+          mkdir -p "${DATA}/${DATASET}/ch" "${DATA}/${DATASET}/mld"
+          cp "test/data/${NAME}" "${DATA}/${DATASET}/"
+          "${TOOLS}/osrm-extract" "${DATA}/${DATASET}/${NAME}" -p profiles/car.lua
+          cp "${DATA}/${DATASET}/${DATASET}".osrm.* "${DATA}/${DATASET}/ch/"
+          cp "${DATA}/${DATASET}/${DATASET}".osrm.* "${DATA}/${DATASET}/mld/"
+          "${TOOLS}/osrm-contract" "${DATA}/${DATASET}/ch/${DATASET}.osrm"
+          "${TOOLS}/osrm-partition" "${DATA}/${DATASET}/mld/${DATASET}.osrm"
+          "${TOOLS}/osrm-customize" "${DATA}/${DATASET}/mld/${DATASET}.osrm"
+        done
+        (cd "${DATA}" && find monaco/ch monaco/mld islands/ch islands/mld -type f | sort | xargs sha256sum) | tee "${WORK}/out/data.sha256"
     - name: Run the request set through the baseline binding
       run: |
         set -o pipefail
-        for ALGORITHM in CH MLD; do
-          DIR=$(echo "${ALGORITHM}" | tr '[:upper:]' '[:lower:]')
-          node scripts/ci/node_binding_requests.js run --binding "${WORK}/baseline/binding" \
-               --data "${WORK}/data/${DIR}/monaco.osrm" --poly "${WORK}/data/monaco.poly" \
-               --algorithm "${ALGORITHM}" --output "${WORK}/out/baseline-${DIR}.jsonl" | tee -a "${WORK}/out/baseline.log"
-        done
+        ./scripts/ci/node_binding_request_sets.sh "${WORK}/baseline/binding" "${WORK}/data" "${WORK}/out/baseline" | tee "${WORK}/out/baseline.log"
     - name: Use candidate Node.js
       uses: actions/setup-node@v3
       with:
@@ -573,12 +575,7 @@ jobs:
     - name: Run the request set through the candidate binding
       run: |
         set -o pipefail
-        for ALGORITHM in CH MLD; do
-          DIR=$(echo "${ALGORITHM}" | tr '[:upper:]' '[:lower:]')
-          node scripts/ci/node_binding_requests.js run --binding "${WORK}/candidate/binding" \
-               --data "${WORK}/data/${DIR}/monaco.osrm" --poly "${WORK}/data/monaco.poly" \
-               --algorithm "${ALGORITHM}" --output "${WORK}/out/candidate-${DIR}.jsonl" | tee -a "${WORK}/out/candidate.log"
-        done
+        ./scripts/ci/node_binding_request_sets.sh "${WORK}/candidate/binding" "${WORK}/data" "${WORK}/out/candidate" | tee "${WORK}/out/candidate.log"
         # The data files must not have been touched in between.
         (cd "${WORK}/data" && sha256sum --check --quiet "${WORK}/out/data.sha256")
     - name: Load the candidate binding in ${{ env.RUNTIME_IMAGE }}
@@ -611,7 +608,7 @@ jobs:
             fi
             {
               grep PRETTY_NAME /etc/os-release
-              ldd --version | head -n 1
+              ldd --version | sed -n 1p
               echo "node $(node -v) (node-v$(node -p process.versions.modules))"
               echo "ldd node_osrm.node"
               ldd /candidate/binding/node_osrm.node | tee /out/ldd-binding.log
@@ -629,16 +626,14 @@ jobs:
             fi
             node -e "
               const OSRM = require(\"/candidate/binding/node_osrm.node\").OSRM;
-              const osrm = new OSRM(\"/data/ch/monaco.osrm\");
+              const osrm = new OSRM(\"/data/monaco/ch/monaco.osrm\");
               osrm.route({coordinates: [[7.41337, 43.72956], [7.41862, 43.73216]], geometries: \"geojson\", overview: \"full\", continue_straight: true}, (error, result) => {
                 if (error) throw error;
                 const route = result.routes[0];
                 console.log(\"route ok: distance\", route.distance, \"duration\", route.duration, \"geometry points\", route.geometry.coordinates.length);
               });
             " 2>&1 | tee -a /out/runtime.log
-            node /scripts/node_binding_requests.js run --binding /candidate/binding \
-                 --data /data/ch/monaco.osrm --poly /data/monaco.poly \
-                 --algorithm CH --output /out/runtime-ch.jsonl
+            /scripts/node_binding_request_sets.sh /candidate/binding /data /out/runtime CH
           '
         {
           echo "#### candidate binding in ${RUNTIME_IMAGE}"
@@ -662,10 +657,14 @@ jobs:
         compare() {
           node scripts/ci/node_binding_requests.js compare "$1" "$2" | tee -a "${GITHUB_STEP_SUMMARY}" || STATUS=1
         }
-        compare "${WORK}/out/baseline-ch.jsonl" "${WORK}/out/candidate-ch.jsonl"
-        compare "${WORK}/out/baseline-mld.jsonl" "${WORK}/out/candidate-mld.jsonl"
-        compare "${WORK}/out/baseline-ch.jsonl" "${WORK}/out/runtime/runtime-ch.jsonl"
-        (cd "${WORK}/out" && sha256sum baseline-*.jsonl candidate-*.jsonl runtime/runtime-ch.jsonl) | tee -a "${GITHUB_STEP_SUMMARY}"
+        for SET in monaco-ch monaco-mld islands-ch islands-mld; do
+          compare "${WORK}/out/baseline-${SET}.jsonl" "${WORK}/out/candidate-${SET}.jsonl"
+        done
+        # The same binding in the container has to answer the same again.
+        for SET in monaco-ch islands-ch; do
+          compare "${WORK}/out/baseline-${SET}.jsonl" "${WORK}/out/runtime/runtime-${SET}.jsonl"
+        done
+        (cd "${WORK}/out" && sha256sum baseline-*.jsonl candidate-*.jsonl runtime/runtime-*.jsonl) | tee -a "${GITHUB_STEP_SUMMARY}"
         echo '```' >> "${GITHUB_STEP_SUMMARY}"
         exit ${STATUS}
     - name: Upload the answers
