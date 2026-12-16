@@ -147,6 +147,8 @@ jobs:
             ENABLE_CONAN: ON
             NODE_PACKAGE_TESTS_ONLY: ON
             XCODE: /Applications/Xcode_16.2.app
+            # The oldest macOS that Node 24 itself supports.
+            MACOSX_DEPLOYMENT_TARGET: '13.5'
 
           - name: node-24-conan-macos-arm64-release
             build_node_package: true
@@ -163,6 +165,8 @@ jobs:
             ENABLE_CONAN: ON
             NODE_PACKAGE_TESTS_ONLY: ON
             XCODE: /Applications/Xcode_16.2.app
+            # The oldest macOS that Node 24 itself supports.
+            MACOSX_DEPLOYMENT_TARGET: '13.5'
 
     name: ${{ matrix.name}}
     continue-on-error: ${{ matrix.continue-on-error }}
@@ -188,6 +192,7 @@ jobs:
       OSRM_CONNECTION_EXP_BACKOFF_COEF: ${{ matrix.OSRM_CONNECTION_EXP_BACKOFF_COEF }}
       PUBLISH_INPUT: ${{ inputs.publish }}
       XCODE: ${{ matrix.XCODE }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.MACOSX_DEPLOYMENT_TARGET }}
     steps:
     - uses: actions/checkout@v4
 
